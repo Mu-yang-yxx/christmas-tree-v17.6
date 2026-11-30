@@ -453,7 +453,7 @@ window.addEventListener('keydown', (e) => {
 
         function camHint() {
             switch (CAM_STATE) {
-                case 'live': return HAND_MODEL === 'failed' ? ' · 手势模型加载失败：检查网络' : (HAND_MODEL === 'ready' ? (STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）') : ' · 手势模型加载中…');
+                case 'live': return HAND_MODEL === 'failed' ? ' · 手势模型加载失败：检查网络' : (HAND_MODEL === 'ready' ? (STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）') : ' · 手势模型加载中（首次需下载约 9MB，约 1 分钟）');
                 case 'requesting': return ' · 摄像头连接中…';
                 case 'denied': return ' · 摄像头权限被拒：点『重试』';
                 case 'busy': return ' · 摄像头被其他页面占用：关掉后用『重试』';
@@ -531,18 +531,12 @@ window.addEventListener('keydown', (e) => {
                 HAND_DBG.step = 'model-gpu';
                 const opts = (delegate) => ({ baseOptions: { modelAssetPath: "./assets/model/hand_landmarker.task", delegate: delegate }, runningMode: "VIDEO", numHands: 1 });
                 try {
-                    handLandmarker = await Promise.race([
-                        HandLandmarker.createFromOptions(v, opts("GPU")),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error('GPU timeout')), 25000))
-                    ]);
+                    handLandmarker = await HandLandmarker.createFromOptions(v, opts("GPU"));
                     HAND_DBG.step = 'gpu-ok';
                 } catch (errGPU) {
                     HAND_DBG.step = 'model-cpu';
                     console.warn('GPU delegate failed, retry CPU', errGPU);
-                    handLandmarker = await Promise.race([
-                        HandLandmarker.createFromOptions(v, opts("CPU")),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error('CPU timeout')), 30000))
-                    ]);
+                    handLandmarker = await HandLandmarker.createFromOptions(v, opts("CPU"));
                     HAND_DBG.step = 'cpu-ok';
                 }
                 HAND_MODEL = 'ready';
