@@ -275,7 +275,13 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             const tip = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? ' · 拖动旋转 / 双指缩放' : '';
             const cam = (typeof camHint === 'function') ? camHint() : '';
             const text = '状态: ' + modeName + tip + cam;
-            if (hint.innerText !== text) hint.innerText = text;
+            if (location.search.indexOf('debug') >= 0) {
+                HAND_DBG.photos = particleSystem.filter(p => p.type === 'PHOTO').length;
+                const dtext = text + ' | DBG model=' + HAND_MODEL + ' hand=' + HAND_DBG.detected +
+                    ' pd=' + HAND_DBG.pd.toFixed(3) + ' od=' + HAND_DBG.od.toFixed(3) +
+                    ' photos=' + HAND_DBG.photos + ' grab=' + HAND_DBG.grabIndex + ' step=' + HAND_DBG.step;
+                if (hint.innerText !== dtext) hint.innerText = dtext;
+            } else if (hint.innerText !== text) hint.innerText = text;
         }
 
         window.setMode = function(mode) {
@@ -284,26 +290,14 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
             refreshHint();
         }
 
-        window.triggerPhotoGrab=()=> { 
-            let cp=null,md=Infinity; 
-            STATE.focusType=Math.floor(Math.random()*4); 
-            particleSystem.filter(p=>p.type==='PHOTO').forEach(p=>{ 
-                p.mesh.updateMatrixWorld(); 
-                const pos=new THREE.Vector3(); 
-                p.mesh.getWorldPosition(pos); 
-                const sp=pos.project(camera); 
-                const d=Math.hypot(sp.x,sp.y); 
-                if(sp.z<1 && d<CONFIG.interaction.grabRadius){
-                    if(d<md){md=d;cp=p.mesh;}
-                } 
-            }); 
-            
-            if(cp){
-                setMode('FOCUS'); 
-                STATE.focusTarget=cp; 
-            } else {
-                setMode('SCATTER');
-            }
+        window.triggerPhotoGrab=()=> {
+            const photos=particleSystem.filter(p=>p.type==='PHOTO');
+            STATE.focusType=Math.floor(Math.random()*4);
+            if(photos.length===0){setMode('SCATTER');return;}
+            const i=HAND_DBG.grabIndex % photos.length;
+            HAND_DBG.grabIndex=i+1;
+            setMode('FOCUS');
+            STATE.focusTarget=photos[i].mesh;
         };
         
         window.startRotate=(d)=> { if(d==='up')manualRotateState.x=-1; if(d==='down')manualRotateState.x=1; if(d==='left')manualRotateState.y=-1; if(d==='right')manualRotateState.y=1; };
@@ -453,10 +447,13 @@ window.addEventListener('keydown', (e) => {
 
         // ---------- 摄像头 / 手势：带可见状态与重试 ----------
         let CAM_STATE = 'idle', camStream = null, camStarting = false;
+        let HAND_MODEL = 'loading';
+        const HAND_DBG = { detected: false, pd: 0, od: 0, photos: 0, grabIndex: 0, step: 'init' };
+        window.__HAND_DBG = HAND_DBG;
 
         function camHint() {
             switch (CAM_STATE) {
-                case 'live': return STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）';
+                case 'live': return HAND_MODEL === 'failed' ? ' · 手势模型加载失败：检查网络' : (HAND_MODEL === 'ready' ? (STATE.hand.detected ? ' · 手势识别中' : ' · 等待手势（20-30cm）') : ' · 手势模型加载中…');
                 case 'requesting': return ' · 摄像头连接中…';
                 case 'denied': return ' · 摄像头权限被拒：点『重试』';
                 case 'busy': return ' · 摄像头被其他页面占用：关掉后用『重试』';
@@ -526,14 +523,33 @@ window.addEventListener('keydown', (e) => {
         }
 
         async function initMediaPipe() {
+            HAND_DBG.step = 'camera';
             await startCamera();
             try {
-                const v = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm");
-                const opts = (delegate) => ({ baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task", delegate: delegate }, runningMode: "VIDEO", numHands: 1 });
-                try { handLandmarker = await HandLandmarker.createFromOptions(v, opts("GPU")); }
-                catch (errGPU) { console.warn('GPU delegate failed, retry CPU', errGPU); handLandmarker = await HandLandmarker.createFromOptions(v, opts("CPU")); }
+                HAND_DBG.step = 'wasm';
+                const v = await FilesetResolver.forVisionTasks("./assets/wasm");
+                HAND_DBG.step = 'model-gpu';
+                const opts = (delegate) => ({ baseOptions: { modelAssetPath: "./assets/model/hand_landmarker.task", delegate: delegate }, runningMode: "VIDEO", numHands: 1 });
+                try {
+                    handLandmarker = await Promise.race([
+                        HandLandmarker.createFromOptions(v, opts("GPU")),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('GPU timeout')), 25000))
+                    ]);
+                    HAND_DBG.step = 'gpu-ok';
+                } catch (errGPU) {
+                    HAND_DBG.step = 'model-cpu';
+                    console.warn('GPU delegate failed, retry CPU', errGPU);
+                    handLandmarker = await Promise.race([
+                        HandLandmarker.createFromOptions(v, opts("CPU")),
+                        new Promise((_, rej) => setTimeout(() => rej(new Error('CPU timeout')), 30000))
+                    ]);
+                    HAND_DBG.step = 'cpu-ok';
+                }
+                HAND_MODEL = 'ready';
+                HAND_DBG.step = 'ready';
+                refreshHint();
                 predictWebcam();
-            } catch (e) { console.warn('hand model failed', e); }
+            } catch (e) { HAND_MODEL = 'failed'; HAND_DBG.step = 'failed'; refreshHint(); console.warn('hand model failed', e); }
         }
 
         (function bindCamRetry() {
@@ -546,7 +562,7 @@ window.addEventListener('keydown', (e) => {
         });
         function renderWebcamPreview(){const c=document.getElementById('webcam-canvas'),x=c.getContext('2d',{willReadFrequently:true});function d(){if(videoElement.readyState>=2)x.drawImage(videoElement,0,0,c.width,c.height);requestAnimationFrame(d)}d()}
         let lvt=-1,lastDetect=0;async function predictWebcam(){if(videoElement&&handLandmarker&&videoElement.readyState>=2&&videoElement.currentTime!==lvt){const now=performance.now();if(now-lastDetect>=(IS_MOBILE?70:33)){lastDetect=now;lvt=videoElement.currentTime;try{const r=handLandmarker.detectForVideo(videoElement,now);processGestures(r);refreshHint();document.getElementById('cam-status').classList.toggle('active',r.landmarks.length>0);}catch(e){console.warn(e);}}}requestAnimationFrame(predictWebcam);}
-        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
+        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;HAND_DBG.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);HAND_DBG.pd=pd;HAND_DBG.od=od;if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else {STATE.hand.detected=false;HAND_DBG.detected=false;HAND_DBG.pd=0;HAND_DBG.od=0;}}
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});
